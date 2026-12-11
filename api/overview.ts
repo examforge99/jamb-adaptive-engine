@@ -1,11 +1,11 @@
+import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { handleGetOverview } from "../src/handlers/overview-handler.js";
 
-export async function GET(request: Request): Promise<Response> {
-  const url = new URL(request.url);
-  const userId = url.searchParams.get("userId") ?? "";
-  const examId = url.searchParams.get("examId") ?? "";
-  const nowIso = url.searchParams.get("nowIso") ?? undefined;
+export default async function handler(req: VercelRequest, res: VercelResponse) {
+  const userId = (req.query.userId as string) ?? "";
+  const examId = (req.query.examId as string) ?? "";
+  const nowIso = (req.query.nowIso as string) ?? undefined;
 
   const result = await handleGetOverview({ userId, examId, nowIso });
-  return Response.json(result.body, { status: result.status });
+  res.status(result.status).json(result.body);
 }
