@@ -1,16 +1,18 @@
+import type { VercelRequest, VercelResponse } from "@vercel/node";
 import {
   handleSubmitAttempt,
   SubmitAttemptRequestBody,
 } from "../../src/handlers/submit-attempt-handler.js";
 
-export async function POST(request: Request): Promise<Response> {
+export default async function handler(req: VercelRequest, res: VercelResponse) {
   let payload: SubmitAttemptRequestBody;
   try {
-    payload = (await request.json()) as SubmitAttemptRequestBody;
+    payload = req.body as SubmitAttemptRequestBody;
   } catch {
-    return Response.json({ accepted: false, reason: "INVALID_JSON_BODY" }, { status: 400 });
+    res.status(400).json({ accepted: false, reason: "INVALID_JSON_BODY" });
+    return;
   }
 
   const result = await handleSubmitAttempt(payload);
-  return Response.json(result.body, { status: result.status });
+  res.status(result.status).json(result.body);
 }
