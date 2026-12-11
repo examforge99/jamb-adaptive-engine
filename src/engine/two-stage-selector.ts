@@ -79,7 +79,7 @@ export function allocateTopicQuotas(
   }
 
   return ranked
-    .map((item) => ({ nodeId: item.topic.nodeId, quota: quotas.get(item.nodeId) ?? 0 }))
+    .map((item) => ({ nodeId: item.topic.nodeId, quota: quotas.get(item.topic.nodeId) ?? 0 }))
     .filter((q) => q.quota > 0);
 }
 
@@ -201,4 +201,4 @@ export function selectSessionQuestions(
   }
 
   return selected;
-}
+  }
