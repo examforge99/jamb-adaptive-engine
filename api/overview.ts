@@ -1,4 +1,4 @@
-import { handleGetOverview } from "../../src/handlers/overview-handler.js";
+import { handleGetOverview } from "../src/handlers/overview-handler.js";
 
 export async function GET(request: Request): Promise<Response> {
   const url = new URL(request.url);
