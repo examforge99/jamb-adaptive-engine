@@ -1,47 +1,48 @@
-import { Pool, QueryResultRow } from "pg";
+import { createClient, type User } from "@supabase/supabase-js";
 
-export interface DbClient {
-  query<T extends QueryResultRow = Record<string, unknown>>(
-    sql: string,
-    params?: unknown[]
-  ): Promise<{ rows: T[] }>;
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: "UNAUTHORIZED" | "INTERNAL_ERROR";
+
+  constructor(status: number, code: "UNAUTHORIZED" | "INTERNAL_ERROR", message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
 }
 
-declare global {
-  // eslint-disable-next-line no-var
-  var __jambEnginePgPool: Pool | undefined;
-}
-
-function createServerlessPool(): Pool {
-  const connectionString = process.env.DATABASE_URL;
-  if (!connectionString) {
-    throw new Error("DATABASE_URL is not configured");
+export function extractBearerToken(authorizationHeader: string | string[] | undefined): string {
+  const header = Array.isArray(authorizationHeader) ? authorizationHeader[0] : authorizationHeader;
+  if (!header) {
+    throw new ApiError(401, "UNAUTHORIZED", "Missing Authorization header.");
   }
 
-  return new Pool({
-    connectionString,
-    // Serverless best practice: keep pool small per warm instance and require SSL
-    max: 1,
-    idleTimeoutMillis: 10_000,
-    connectionTimeoutMillis: 10_000,
-    ssl: { rejectUnauthorized: false },
+  const [scheme, token] = header.trim().split(/\s+/);
+  if (scheme?.toLowerCase() !== "bearer" || !token) {
+    throw new ApiError(401, "UNAUTHORIZED", "Authorization header must use Bearer <token>.");
+  }
+
+  return token;
+}
+
+export async function requireAuth(
+  authorizationHeader: string | string[] | undefined
+): Promise<{ user: User; accessToken: string }> {
+  const supabaseUrl = process.env.SUPABASE_URL;
+  const supabaseAnonKey = process.env.SUPABASE_ANON_KEY;
+  if (!supabaseUrl || !supabaseAnonKey) {
+    throw new ApiError(500, "INTERNAL_ERROR", "Supabase auth env vars are missing.");
+  }
+
+  const accessToken = extractBearerToken(authorizationHeader);
+  const verifier = createClient(supabaseUrl, supabaseAnonKey, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   });
-}
 
-export function getDbPool(): Pool {
-  if (!globalThis.__jambEnginePgPool) {
-    globalThis.__jambEnginePgPool = createServerlessPool();
+  const { data, error } = await verifier.auth.getUser(accessToken);
+  if (error || !data.user) {
+    throw new ApiError(401, "UNAUTHORIZED", "Invalid or expired session token.");
   }
-  return globalThis.__jambEnginePgPool;
-}
 
-export const db: DbClient = {
-  async query<T extends QueryResultRow = Record<string, unknown>>(
-    sql: string,
-    params: unknown[] = []
-  ): Promise<{ rows: T[] }> {
-    const pool = getDbPool();
-    const result = await pool.query<T>(sql, params);
-    return { rows: result.rows };
-  },
-};
+  return { user: data.user, accessToken };
+}
