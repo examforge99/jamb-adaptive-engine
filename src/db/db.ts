@@ -1,48 +1,81 @@
-import { createClient, type User } from "@supabase/supabase-js";
+import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from "pg";
 
-export class ApiError extends Error {
-  readonly status: number;
-  readonly code: "UNAUTHORIZED" | "INTERNAL_ERROR";
-
-  constructor(status: number, code: "UNAUTHORIZED" | "INTERNAL_ERROR", message: string) {
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
+export interface DbClient {
+  query<T extends QueryResultRow = QueryResultRow>(
+    text: string,
+    values?: unknown[]
+  ): Promise<QueryResult<T>>;
 }
 
-export function extractBearerToken(authorizationHeader: string | string[] | undefined): string {
-  const header = Array.isArray(authorizationHeader) ? authorizationHeader[0] : authorizationHeader;
-  if (!header) {
-    throw new ApiError(401, "UNAUTHORIZED", "Missing Authorization header.");
-  }
-
-  const [scheme, token] = header.trim().split(/\s+/);
-  if (scheme?.toLowerCase() !== "bearer" || !token) {
-    throw new ApiError(401, "UNAUTHORIZED", "Authorization header must use Bearer <token>.");
-  }
-
-  return token;
+declare global {
+  // eslint-disable-next-line no-var
+  var __jambEnginePgPool: Pool | undefined;
 }
 
-export async function requireAuth(
-  authorizationHeader: string | string[] | undefined
-): Promise<{ user: User; accessToken: string }> {
-  const supabaseUrl = process.env.SUPABASE_URL;
-  const supabaseAnonKey = process.env.SUPABASE_ANON_KEY;
-  if (!supabaseUrl || !supabaseAnonKey) {
-    throw new ApiError(500, "INTERNAL_ERROR", "Supabase auth env vars are missing.");
+function shouldUseSsl(connectionString: string): boolean {
+  if (process.env.PGSSLMODE === "disable") return false;
+  if (
+    connectionString.includes("localhost") ||
+    connectionString.includes("127.0.0.1")
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function getDbPool(): Pool {
+  if (globalThis.__jambEnginePgPool) {
+    return globalThis.__jambEnginePgPool;
   }
 
-  const accessToken = extractBearerToken(authorizationHeader);
-  const verifier = createClient(supabaseUrl, supabaseAnonKey, {
-    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  const connectionString = process.env.DATABASE_URL;
+  if (!connectionString) {
+    throw new Error("DATABASE_URL is not set");
+  }
+
+  const pool = new Pool({
+    connectionString,
+    max: 1,
+    idleTimeoutMillis: 10_000,
+    connectionTimeoutMillis: 10_000,
+    ssl: shouldUseSsl(connectionString)
+      ? { rejectUnauthorized: false }
+      : undefined,
   });
 
-  const { data, error } = await verifier.auth.getUser(accessToken);
-  if (error || !data.user) {
-    throw new ApiError(401, "UNAUTHORIZED", "Invalid or expired session token.");
+  if (process.env.NODE_ENV !== "production") {
+    globalThis.__jambEnginePgPool = pool;
+  } else {
+    globalThis.__jambEnginePgPool = pool;
   }
 
-  return { user: data.user, accessToken };
+  return pool;
+}
+
+export const db: DbClient = {
+  query: <T extends QueryResultRow = QueryResultRow>(
+    text: string,
+    values?: unknown[]
+  ): Promise<QueryResult<T>> => getDbPool().query<T>(text, values),
+};
+
+export async function withTransaction<T>(
+  fn: (client: DbClient) => Promise<T>
+): Promise<T> {
+  const client: PoolClient = await getDbPool().connect();
+  try {
+    await client.query("BEGIN");
+    const result = await fn(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (err) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      // Preserve the original error if rollback also fails
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
 }
