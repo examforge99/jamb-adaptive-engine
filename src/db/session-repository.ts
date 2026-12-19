@@ -1,5 +1,5 @@
-import { DbClient } from "./db.js";
-import {
+import type { DbClient } from "./db.js";
+import type {
   CandidateQuestion,
   CurriculumTopic,
   Difficulty,
@@ -90,7 +90,7 @@ export async function loadCurriculumTopics(
 export async function loadUserTopicStates(
   client: DbClient,
   userId: string
-): Promise<Map<string, LearnerTopicState>> {
+): Promise> {
   const res = await client.query<{
     node_id: string;
     unique_attempted: number;
@@ -230,6 +230,7 @@ export async function getActiveSessionForAttempt(
       status
     FROM jamb_engine.practice_sessions
     WHERE id = $1 AND user_id = $2
+    FOR UPDATE
     `,
     [sessionId, userId]
   );
