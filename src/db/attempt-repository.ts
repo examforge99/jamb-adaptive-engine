@@ -1,5 +1,5 @@
-import { DbClient } from "./db.js";
-import { PracticeMode } from "../engine/types.js";
+import type { DbClient } from "./db.js";
+import type { PracticeMode } from "../engine/types.js";
 import {
   clampResponseSeconds,
   computeCoverageRatio,
@@ -125,6 +125,7 @@ export async function recordQuestionAttemptAndUpdateState(
     SELECT mastery_score, avg_seconds, attempts_count
     FROM jamb_engine.user_topic_states
     WHERE user_id = $1 AND node_id = $2
+    FOR UPDATE
     `,
     [params.userId, qRow.node_id]
   );
