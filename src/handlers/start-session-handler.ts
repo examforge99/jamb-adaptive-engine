@@ -17,14 +17,12 @@ import { PracticeMode } from "../engine/types.js";
 export const JAMB_SIMULATION_SECONDS = 7200;
 
 export interface StartSessionRequestBody {
-  userId: string;
   examId: string;
   practiceMode: PracticeMode;
   durationSeconds?: number;
   totalQuestions?: number;
   maxQuestionsPerTopic?: number;
   selectedNodeIds?: string[];
-  nowIso?: string;
 }
 
 export interface StartSessionResponse {
@@ -49,6 +47,13 @@ export interface StartSessionResponse {
     | { error: string };
 }
 
+function clampPositiveInt(value: number | undefined, fallback: number, min: number, max: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return fallback;
+  }
+  return Math.min(Math.max(Math.floor(value), min), max);
+}
+
 function resolveModeParameters(mode: PracticeMode, body: StartSessionRequestBody): {
   durationSeconds: number;
   totalQuestions: number;
@@ -64,35 +69,31 @@ function resolveModeParameters(mode: PracticeMode, body: StartSessionRequestBody
 
   if (mode === "QUICK_FIRE") {
     return {
-      durationSeconds:
-        body.durationSeconds && body.durationSeconds > 0 ? body.durationSeconds : 900,
-      totalQuestions:
-        body.totalQuestions && body.totalQuestions > 0 ? body.totalQuestions : 20, // 4 x 5
-      maxQuestionsPerTopic:
-        body.maxQuestionsPerTopic && body.maxQuestionsPerTopic > 0
-          ? body.maxQuestionsPerTopic
-          : 5,
+      durationSeconds: clampPositiveInt(body.durationSeconds, 900, 60, 3600),
+      totalQuestions: clampPositiveInt(body.totalQuestions, 20, 4, 40),
+      maxQuestionsPerTopic: clampPositiveInt(body.maxQuestionsPerTopic, 5, 1, 10),
     };
   }
 
   // CAMPAIGN mode: self-selected depth
   return {
-    durationSeconds:
-      body.durationSeconds && body.durationSeconds > 0 ? body.durationSeconds : 1800,
-    totalQuestions:
-      body.totalQuestions && body.totalQuestions > 0 ? body.totalQuestions : 25,
-    maxQuestionsPerTopic:
-      body.maxQuestionsPerTopic && body.maxQuestionsPerTopic > 0
-        ? body.maxQuestionsPerTopic
-        : 15,
+    durationSeconds: clampPositiveInt(body.durationSeconds, 1800, 60, 7200),
+    totalQuestions: clampPositiveInt(body.totalQuestions, 25, 1, 100),
+    maxQuestionsPerTopic: clampPositiveInt(body.maxQuestionsPerTopic, 15, 1, 50),
   };
 }
 
 export async function handleStartSession(
   rawBody: StartSessionRequestBody,
-  client: DbClient = db
+  verifiedUserId: string,
+  client: DbClient = db,
+  now: Date = new Date() // For unit tests only — never from HTTP body
 ): Promise<StartSessionResponse> {
-  if (!rawBody?.userId || !rawBody?.examId || !rawBody?.practiceMode) {
+  if (!verifiedUserId) {
+    return { status: 401, body: { error: "UNAUTHORIZED" } };
+  }
+
+  if (!rawBody?.examId || !rawBody?.practiceMode) {
     return { status: 400, body: { error: "MISSING_REQUIRED_FIELDS" } };
   }
 
@@ -100,83 +101,88 @@ export async function handleStartSession(
     return { status: 400, body: { error: "INVALID_PRACTICE_MODE" } };
   }
 
-  const now = rawBody.nowIso ? new Date(rawBody.nowIso) : new Date();
   if (Number.isNaN(now.getTime())) {
     return { status: 400, body: { error: "INVALID_TIMESTAMP" } };
   }
 
   const modeParams = resolveModeParameters(rawBody.practiceMode, rawBody);
-  const [targetExamDate, topics, statesByNodeId, candidates] = await Promise.all([
-    getUserExamHorizon(client, rawBody.userId),
-    loadCurriculumTopics(client, rawBody.examId),
-    loadUserTopicStates(client, rawBody.userId),
-    loadCandidateQuestions(client, rawBody.userId, rawBody.examId),
-  ]);
 
-  const urgencyU = computeHorizonUrgency(targetExamDate, now);
-  const topicById = new Map(topics.map((t) => [t.nodeId, t]));
+  try {
+    const [targetExamDate, topics, statesByNodeId, candidates] = await Promise.all([
+      getUserExamHorizon(client, verifiedUserId),
+      loadCurriculumTopics(client, rawBody.examId),
+      loadUserTopicStates(client, verifiedUserId),
+      loadCandidateQuestions(client, verifiedUserId, rawBody.examId),
+    ]);
 
-  const selected = selectSessionQuestions(
-    topics,
-    statesByNodeId,
-    candidates,
-    {
-      mode: rawBody.practiceMode,
-      totalQuestions: modeParams.totalQuestions,
-      maxQuestionsPerTopic: modeParams.maxQuestionsPerTopic,
-      selectedNodeIds: rawBody.selectedNodeIds,
-    },
-    urgencyU,
-    now
-  );
+    const urgencyU = computeHorizonUrgency(targetExamDate, now);
+    const topicById = new Map(topics.map((t) => [t.nodeId, t]));
 
-  const startedAt = now;
-  const expiresAt = new Date(startedAt.getTime() + modeParams.durationSeconds * 1000);
+    const selected = selectSessionQuestions(
+      topics,
+      statesByNodeId,
+      candidates,
+      {
+        mode: rawBody.practiceMode,
+        totalQuestions: modeParams.totalQuestions,
+        maxQuestionsPerTopic: modeParams.maxQuestionsPerTopic,
+        selectedNodeIds: rawBody.selectedNodeIds,
+      },
+      urgencyU,
+      now
+    );
 
-  const sessionId = await createPracticeSession(client, {
-    userId: rawBody.userId,
-    examId: rawBody.examId,
-    practiceMode: rawBody.practiceMode,
-    durationSeconds: modeParams.durationSeconds,
-    startedAt,
-    expiresAt,
-  });
+    const startedAt = now;
+    const expiresAt = new Date(startedAt.getTime() + modeParams.durationSeconds * 1000);
 
-  const questionsWithPace = selected.map((q) => {
-    const topic = topicById.get(q.nodeId);
-    const state = statesByNodeId.get(q.nodeId);
-    const cf = topic
-      ? computeProgressiveChallengeFactor(
-          state?.masteryScore ?? 0,
-          state?.uniqueAttempted ?? 0,
-          topic.totalQuestions,
-          urgencyU
-        )
-      : 0.25;
-    const targetSeconds = topic
-      ? computeTargetSecondsPerQuestion(topic.startSeconds, topic.examSeconds, cf)
-      : 40;
-
-    return {
-      id: q.id,
-      nodeId: q.nodeId,
-      difficulty: q.difficulty,
-      targetSeconds,
-      prompt: q.prompt,
-      optionsJson: q.optionsJson,
-    };
-  });
-
-  return {
-    status: 201,
-    body: {
-      sessionId,
+    const sessionId = await createPracticeSession(client, {
+      userId: verifiedUserId,
+      examId: rawBody.examId,
       practiceMode: rawBody.practiceMode,
       durationSeconds: modeParams.durationSeconds,
-      startedAt: startedAt.toISOString(),
-      expiresAt: expiresAt.toISOString(),
-      questionCount: questionsWithPace.length,
-      questions: questionsWithPace,
-    },
-  };
+      startedAt,
+      expiresAt,
+    });
+
+    const questionsWithPace = selected.map((q) => {
+      const topic = topicById.get(q.nodeId);
+      const state = statesByNodeId.get(q.nodeId);
+      const cf = topic
+        ? computeProgressiveChallengeFactor(
+            state?.masteryScore ?? 0,
+            state?.uniqueAttempted ?? 0,
+            topic.totalQuestions,
+            urgencyU
+          )
+        : 0.25;
+      const targetSeconds = topic
+        ? computeTargetSecondsPerQuestion(topic.startSeconds, topic.examSeconds, cf)
+        : 40;
+
+      return {
+        id: q.id,
+        nodeId: q.nodeId,
+        difficulty: q.difficulty,
+        targetSeconds,
+        prompt: q.prompt,
+        optionsJson: q.optionsJson,
+      };
+    });
+
+    return {
+      status: 201,
+      body: {
+        sessionId,
+        practiceMode: rawBody.practiceMode,
+        durationSeconds: modeParams.durationSeconds,
+        startedAt: startedAt.toISOString(),
+        expiresAt: expiresAt.toISOString(),
+        questionCount: questionsWithPace.length,
+        questions: questionsWithPace,
+      },
+    };
+  } catch (err) {
+    console.error("handleStartSession error:", err);
+    return { status: 500, body: { error: "INTERNAL_ERROR" } };
+  }
 }
