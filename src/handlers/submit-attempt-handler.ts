@@ -4,11 +4,9 @@ import { recordQuestionAttemptAndUpdateState } from "../db/attempt-repository.js
 
 export interface SubmitAttemptRequestBody {
   sessionId: string;
-  userId: string;
   questionId: string;
   selectedOption: string;
   timeTakenSeconds: number;
-  nowIso?: string;
 }
 
 export interface SubmitAttemptResponse {
@@ -34,14 +32,24 @@ export interface SubmitAttemptResponse {
 
 export async function handleSubmitAttempt(
   rawBody: SubmitAttemptRequestBody,
-  client: DbClient = db
+  verifiedUserId: string,
+  client: DbClient = db,
+  now: Date = new Date() // For unit tests only — never from HTTP body
 ): Promise<SubmitAttemptResponse> {
+  if (!verifiedUserId) {
+    return {
+      status: 401,
+      body: { accepted: false, reason: "UNAUTHORIZED" },
+    };
+  }
+
   if (
     !rawBody?.sessionId ||
-    !rawBody?.userId ||
     !rawBody?.questionId ||
     typeof rawBody?.selectedOption !== "string" ||
-    typeof rawBody?.timeTakenSeconds !== "number"
+    !rawBody.selectedOption.trim() ||
+    typeof rawBody?.timeTakenSeconds !== "number" ||
+    !Number.isFinite(rawBody.timeTakenSeconds)
   ) {
     return {
       status: 400,
@@ -49,7 +57,6 @@ export async function handleSubmitAttempt(
     };
   }
 
-  const now = rawBody.nowIso ? new Date(rawBody.nowIso) : new Date();
   if (Number.isNaN(now.getTime())) {
     return {
       status: 400,
@@ -60,7 +67,7 @@ export async function handleSubmitAttempt(
   const sessionCheck = await getActiveSessionForAttempt(
     client,
     rawBody.sessionId,
-    rawBody.userId,
+    verifiedUserId,
     now
   );
 
@@ -74,7 +81,7 @@ export async function handleSubmitAttempt(
 
   try {
     const persisted = await recordQuestionAttemptAndUpdateState(client, {
-      userId: rawBody.userId,
+      userId: verifiedUserId,
       sessionId: sessionCheck.session.id,
       practiceMode: sessionCheck.session.practice_mode,
       questionId: rawBody.questionId,
@@ -106,9 +113,10 @@ export async function handleSubmitAttempt(
         body: { accepted: false, reason: "QUESTION_NOT_FOUND" },
       };
     }
+    console.error("handleSubmitAttempt error:", err);
     return {
       status: 500,
-      body: { accepted: false, reason: message },
+      body: { accepted: false, reason: "INTERNAL_ERROR" },
     };
   }
 }
