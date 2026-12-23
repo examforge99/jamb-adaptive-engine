@@ -1,4 +1,4 @@
-import { withAuth } from '../_lib/withAuth';
+import { withAuth } from '../_lib/withAuth.js';
 
 export const GET = withAuth(async (_req, { user, db }) => {
   const { data, error } = await db
