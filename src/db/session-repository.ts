@@ -90,7 +90,7 @@ export async function loadCurriculumTopics(
 export async function loadUserTopicStates(
   client: DbClient,
   userId: string
-): Promise> {
+): Promise<Map<string, LearnerTopicState>> {
   const res = await client.query<{
     node_id: string;
     unique_attempted: number;
