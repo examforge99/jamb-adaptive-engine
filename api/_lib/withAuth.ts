@@ -1,4 +1,4 @@
-import { ApiError, requireAuth, type AuthContext } from './auth';
+import { ApiError, requireAuth, type AuthContext } from './auth.js';
 
 export type AuthedHandler<TParams = Record<string, string>> = (
   req: Request,
