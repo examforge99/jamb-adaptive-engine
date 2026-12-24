@@ -19,11 +19,13 @@ export class ApiError extends Error {
   }
 }
 
+type EngineClient = SupabaseClient<any, 'jamb_engine'>;
+
 export interface AuthContext {
   user: User;
   accessToken: string;
   /** RLS-enforced client bound to jamb_engine */
-  db: SupabaseClient;
+  db: EngineClient;
 }
 
 function getEnv(name: 'SUPABASE_URL' | 'SUPABASE_ANON_KEY' | 'SUPABASE_SERVICE_ROLE_KEY'): string {
@@ -47,8 +49,8 @@ export function extractBearerToken(authorizationHeader: string | null | undefine
   return token;
 }
 
-export function createRlsClient(accessToken: string): SupabaseClient {
-  return createClient(getEnv('SUPABASE_URL'), getEnv('SUPABASE_ANON_KEY'), {
+export function createRlsClient(accessToken: string): EngineClient {
+  return createClient<any, 'jamb_engine'>(getEnv('SUPABASE_URL'), getEnv('SUPABASE_ANON_KEY'), {
     auth: {
       persistSession: false,
       autoRefreshToken: false,
@@ -65,12 +67,12 @@ export function createRlsClient(accessToken: string): SupabaseClient {
   });
 }
 
-let cachedAdminClient: SupabaseClient | null = null;
+let cachedAdminClient: EngineClient | null = null;
 
-export function getAdminDb(): SupabaseClient {
+export function getAdminDb(): EngineClient {
   if (cachedAdminClient) return cachedAdminClient;
 
-  cachedAdminClient = createClient(getEnv('SUPABASE_URL'), getEnv('SUPABASE_SERVICE_ROLE_KEY'), {
+  cachedAdminClient = createClient<any, 'jamb_engine'>(getEnv('SUPABASE_URL'), getEnv('SUPABASE_SERVICE_ROLE_KEY'), {
     auth: {
       persistSession: false,
       autoRefreshToken: false,
